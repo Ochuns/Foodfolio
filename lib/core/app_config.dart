@@ -29,8 +29,13 @@ class AppConfig {
   ///   併せて DROP する必要がある（残っていると 23505 でブロックされる）。
   static const bool enforceDailyLimit = false;
 
+  /// 【祭り当日フラグ】本番でも「フォルダから選ぶ」を許可するか。
+  /// - 祭り当日は true（その場カメラ＋フォルダ選択の両方可）。
+  /// - 祭りが終わったら false に戻す（＝本番は「その場カメラのみ」に戻る）。
+  static const bool festivalGalleryEnabled = true;
+
   /// 写真をカメラ撮影のみに限定するか（添付を禁止するか）。
-  /// - 本番: true（その場で撮影）
-  /// - テスト: false（カメラ／ギャラリー添付のどちらも可）
-  static const bool cameraOnly = kReleaseMode;
+  /// - 本番: true（その場で撮影）／ 祭り当日は false（フォルダ選択も可）
+  /// - テスト: false（カメラ／フォルダのどちらも可）
+  static bool get cameraOnly => kReleaseMode && !festivalGalleryEnabled;
 }

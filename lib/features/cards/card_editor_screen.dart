@@ -87,7 +87,7 @@ class _CardEditorScreenState extends State<CardEditorScreen> {
     });
   }
 
-  /// テスト時のみ: カメラ撮影かギャラリー添付かを選ばせる。
+  /// カメラ撮影かフォルダ選択かを選ばせる（祭り当日 or テスト時）。
   Future<ImageSource?> _chooseSource() {
     return showModalBottomSheet<ImageSource>(
       context: context,
@@ -102,7 +102,7 @@ class _CardEditorScreenState extends State<CardEditorScreen> {
             ),
             ListTile(
               leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('ギャラリーから選ぶ（テスト用）'),
+              title: const Text('フォルダから選ぶ'),
               onTap: () => Navigator.pop(ctx, ImageSource.gallery),
             ),
           ],

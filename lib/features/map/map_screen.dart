@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
@@ -155,32 +157,144 @@ class _MapScreenState extends State<MapScreen> {
     _safeMove(_aizu, 12);
   }
 
-  /// ピンをタップしたときの店舗情報シート。辞典詳細への導線を出す。
+  /// ピンをタップしたときの店舗情報シート（お祭り仕様）。
+  /// 赤いのれん風ヘッダー＋金の「祭」エンブレムで、提灯ピンと世界観をそろえる。
   void _showRestaurantSheet(String id, String name, String address) {
+    const paper = Color(0xFFF3ECDD); // 本体の辞典ページ色（辞典詳細と同じ紙色）
+    const gold = Color(0xFFEAC45A); // 金アクセント
+    const goldDim = Color(0xFFD9B24A); // のれんの金トリム
+    const ink = Color(0xFF3A2A1C); // 辞典の文字色（茶）
+
     showModalBottomSheet<void>(
       context: context,
+      backgroundColor: Colors.transparent,
       builder: (sheetContext) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
+        child: Container(
+          decoration: const BoxDecoration(
+            color: paper,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black38,
+                blurRadius: 12,
+                offset: Offset(0, -2),
+              ),
+            ],
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(name, style: Theme.of(sheetContext).textTheme.titleLarge),
-              if (address.isNotEmpty) ...[
-                const SizedBox(height: 4),
-                Text(address),
-              ],
-              const SizedBox(height: 16),
-              SizedBox(
+              // ── 赤いのれん風ヘッダー（金トリム＋「祭」エンブレム）──
+              Container(
                 width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: () {
-                    Navigator.pop(sheetContext);
-                    context.push('/restaurant/$id');
-                  },
-                  icon: const Icon(Icons.menu_book),
-                  label: const Text('辞典を見る'),
+                clipBehavior: Clip.antiAlias,
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0xFFEA3A3C), Color(0xFFC0171E)],
+                  ),
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+                  border: Border(
+                    bottom: BorderSide(color: goldDim, width: 2),
+                  ),
+                ),
+                child: Stack(
+                  children: [
+                    // 背景に打ち上げ花火（金・白）を描画
+                    const Positioned.fill(
+                      child: CustomPaint(painter: _FireworksPainter()),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
+                      child: Column(
+                        children: [
+                          // つまみ
+                          Container(
+                            width: 40,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: gold,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Row(
+                            children: [
+                              // 金丸＋「祭」（提灯ピンと同じモチーフ）
+                              Container(
+                                width: 40,
+                                height: 40,
+                                alignment: Alignment.center,
+                                decoration: const BoxDecoration(
+                                  color: gold,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Text(
+                                  '祭',
+                                  style: TextStyle(
+                                    color: Color(0xFF9E1319),
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w900,
+                                    height: 1.0,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  name,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              // ── 本体（クリーム地）──
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (address.isNotEmpty) ...[
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.place,
+                              size: 18, color: Color(0xFFC0171E)),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              address,
+                              style: const TextStyle(color: ink, fontSize: 14),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+                    ],
+                    SizedBox(
+                      width: double.infinity,
+                      // 辞典を見るボタンはアプリ標準（辞典テーマ）の色に戻す
+                      child: FilledButton.icon(
+                        onPressed: () {
+                          Navigator.pop(sheetContext);
+                          context.push('/restaurant/$id');
+                        },
+                        icon: const Icon(Icons.menu_book),
+                        label: const Text('辞典を見る'),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -481,4 +595,43 @@ class _RestaurantPin extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 店舗シートのヘッダー赤地の背景に描く打ち上げ花火（金・白）。
+/// 放射状の光線＋先端の光点で数発を配置する。文字の背面に薄く描画する。
+class _FireworksPainter extends CustomPainter {
+  const _FireworksPainter();
+
+  static const _gold = Color(0xFFEAC45A);
+  static const _white = Color(0xFFFFF4D6);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // (中心の相対位置, 半径, 色, 光線数)
+    _burst(canvas, Offset(size.width * 0.15, size.height * 0.42), 16, _gold, 12);
+    _burst(
+        canvas, Offset(size.width * 0.86, size.height * 0.32), 19, _white, 14);
+    _burst(canvas, Offset(size.width * 0.50, size.height * 0.16), 11, _gold, 10);
+  }
+
+  void _burst(Canvas canvas, Offset c, double r, Color color, int rays) {
+    final line = Paint()
+      ..color = color.withValues(alpha: 0.5)
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round;
+    final dot = Paint()..color = color.withValues(alpha: 0.85);
+    final innerR = r * 0.35;
+    for (var i = 0; i < rays; i++) {
+      final a = (2 * math.pi / rays) * i;
+      final dx = math.cos(a);
+      final dy = math.sin(a);
+      final tip = Offset(c.dx + dx * r, c.dy + dy * r);
+      canvas.drawLine(Offset(c.dx + dx * innerR, c.dy + dy * innerR), tip, line);
+      canvas.drawCircle(tip, 1.4, dot); // 先端の光点
+    }
+    canvas.drawCircle(c, 1.8, dot); // 中心
+  }
+
+  @override
+  bool shouldRepaint(covariant _FireworksPainter oldDelegate) => false;
 }
