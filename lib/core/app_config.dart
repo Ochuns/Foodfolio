@@ -30,9 +30,11 @@ class AppConfig {
   static const bool enforceDailyLimit = false;
 
   /// 【祭り当日フラグ】本番でも「フォルダから選ぶ」を許可するか。
-  /// - 祭り当日は true（その場カメラ＋フォルダ選択の両方可）。
-  /// - 祭りが終わったら false に戻す（＝本番は「その場カメラのみ」に戻る）。
-  static const bool festivalGalleryEnabled = true;
+  /// - true  = その場カメラ＋フォルダ選択の両方可
+  /// - false = その場カメラのみ（＝今その場で撮った写真であることを担保）
+  /// ※「フォルダ選択を今日の写真だけに限定」は Web では確実に実現できない
+  ///   （EXIF欠落・回避容易）ため、その場撮影の担保はカメラのみで行う。
+  static const bool festivalGalleryEnabled = false;
 
   /// 写真をカメラ撮影のみに限定するか（添付を禁止するか）。
   /// - 本番: true（その場で撮影）／ 祭り当日は false（フォルダ選択も可）
