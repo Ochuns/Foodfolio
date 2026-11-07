@@ -260,53 +260,141 @@ class _DictionaryDetailScreenState extends State<DictionaryDetailScreen> {
 
   void _showCardsSheet(
       Map<String, dynamic> menu, List<Map<String, dynamic>> cards) {
+    // シート内で削除しても即時反映できるよう、ローカルの可変コピーを持つ
+    final localCards = [...cards];
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (sheetCtx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(menu['name'] as String? ?? '',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(sheetCtx).textTheme.titleLarge),
-              const SizedBox(height: 4),
-              Text('${cards.length}枚のチェキ',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.grey)),
-              const SizedBox(height: 16),
-              SizedBox(
-                height: 340,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: cards.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 16),
-                  itemBuilder: (_, i) {
-                    final card = cards[i];
-                    return Center(
-                      child: ChekiCard(
-                        comment: card['memo'] as String? ?? '',
-                        photoUrl: card['photo_url'] as String?,
-                        rating: card['rating'] as int?,
-                        date: _jstDisplayDate(card['created_at']),
-                        used: card['used_at'] != null,
-                        width: 220,
-                        rotation: i.isEven ? -0.02 : 0.02,
-                      ),
-                    );
-                  },
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(menu['name'] as String? ?? '',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(sheetCtx).textTheme.titleLarge),
+                const SizedBox(height: 4),
+                Text('${localCards.length}枚のチェキ',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.grey)),
+                const SizedBox(height: 16),
+                SizedBox(
+                  height: 380,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: localCards.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 16),
+                    itemBuilder: (_, i) {
+                      final card = localCards[i];
+                      final used = card['used_at'] != null;
+                      return Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ChekiCard(
+                              comment: card['memo'] as String? ?? '',
+                              photoUrl: card['photo_url'] as String?,
+                              rating: card['rating'] as int?,
+                              date: _jstDisplayDate(card['created_at']),
+                              used: used,
+                              width: 220,
+                              rotation: i.isEven ? -0.02 : 0.02,
+                            ),
+                            const SizedBox(height: 8),
+                            // 未使用のチェキのみ削除可（使用済みはクーポンに使った履歴として残す）
+                            if (!used)
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                    foregroundColor: Colors.red),
+                                onPressed: () async {
+                                  final ok = await _deleteCard(sheetCtx, card);
+                                  if (!ok || !sheetCtx.mounted) return;
+                                  setSheetState(() => localCards.removeWhere(
+                                      (c) => c['id'] == card['id']));
+                                  await _reload();
+                                  if (!sheetCtx.mounted) return;
+                                  if (localCards.isEmpty) {
+                                    Navigator.pop(sheetCtx);
+                                  }
+                                },
+                                icon: const Icon(Icons.delete_outline, size: 18),
+                                label: const Text('削除'),
+                              )
+                            else
+                              const Text('使用済み',
+                                  style: TextStyle(
+                                      color: Colors.grey, fontSize: 12)),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              _buildSheetButton(sheetCtx, menu),
-            ],
+                const SizedBox(height: 16),
+                _buildSheetButton(sheetCtx, menu),
+              ],
+            ),
           ),
         ),
       ),
     );
+  }
+
+  /// 作成したチェキを削除する（自分の未使用カードのみ）。Storageの写真も消す。成功で true。
+  Future<bool> _deleteCard(
+      BuildContext sheetCtx, Map<String, dynamic> card) async {
+    final confirm = await showDialog<bool>(
+      context: sheetCtx,
+      builder: (ctx) => AlertDialog(
+        icon: const Icon(Icons.delete_outline),
+        title: const Text('このチェキを削除しますか？'),
+        content: const Text('削除すると元に戻せません。'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('キャンセル')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('削除する'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return false;
+    try {
+      // 本体のDB行を削除（group_selections は FK カスケードで自動的に外れる）
+      await supabase.from('cards').delete().eq('id', card['id'] as String);
+      // Storageの写真も削除（孤立ファイル防止・失敗は致命的でないので無視）
+      final path = _cardPhotoStoragePath(card['photo_url'] as String?);
+      if (path != null) {
+        try {
+          await supabase.storage.from('card-photos').remove([path]);
+        } catch (_) {}
+      }
+      return true;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('削除に失敗しました: $e')));
+      }
+      return false;
+    }
+  }
+
+  /// card-photos の公開URLから Storage 内のパスを取り出す。
+  String? _cardPhotoStoragePath(String? url) {
+    if (url == null) return null;
+    const marker = '/card-photos/';
+    final i = url.indexOf(marker);
+    if (i < 0) return null;
+    var path = url.substring(i + marker.length);
+    final q = path.indexOf('?');
+    if (q >= 0) path = path.substring(0, q);
+    return path.isEmpty ? null : path;
   }
 
   Widget _buildSheetButton(BuildContext sheetCtx, Map<String, dynamic> menu) {
