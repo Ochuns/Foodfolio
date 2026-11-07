@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/supabase.dart';
 import '../auth/account_button.dart';
+import '../badges/badges_collection_screen.dart';
 
 /// クーポン表示画面。
 /// 辞典のグループでチェキを揃えて獲得した user_coupons を「クーポン券」風に表示する。
@@ -42,7 +43,18 @@ class _CouponsScreenState extends State<CouponsScreen> {
       backgroundColor: _paper,
       appBar: AppBar(
         title: const Text('クーポン'),
-        actions: const [AccountButton()],
+        actions: [
+          IconButton(
+            tooltip: '獲得したバッジ',
+            icon: const Icon(Icons.military_tech),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const BadgesCollectionScreen(),
+              ),
+            ),
+          ),
+          const AccountButton(),
+        ],
       ),
       body: RefreshIndicator(
         onRefresh: () async {

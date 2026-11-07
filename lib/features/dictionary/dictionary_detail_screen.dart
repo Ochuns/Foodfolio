@@ -6,6 +6,7 @@ import 'package:geolocator/geolocator.dart';
 import '../../core/app_config.dart';
 import '../../core/supabase.dart';
 import '../auth/account_button.dart';
+import '../badges/badge_style.dart';
 import '../cards/card_editor_screen.dart';
 import '../cards/cheki_card.dart';
 
@@ -63,11 +64,13 @@ class _DictionaryDetailScreenState extends State<DictionaryDetailScreen> {
         supabase
             .from('groups')
             .select(
-                'id, name, description, group_items(menu_item_id), coupons(title, description, discount_type, discount_value)')
+                'id, name, description, group_items(menu_item_id), coupons(title, description, discount_type, discount_value), badges(id, name, description, icon, color)')
             .eq('restaurant_id', rid)
             .order('created_at'),
         // RLS により自分の分だけ
         supabase.from('group_selections').select('group_id, menu_item_id, card_id'),
+        // 自分が獲得済みのバッジ（RLS により自分の分だけ）
+        supabase.from('user_badges').select('badge_id'),
       ]);
 
       final restaurant = results[0] as Map<String, dynamic>;
@@ -75,6 +78,7 @@ class _DictionaryDetailScreenState extends State<DictionaryDetailScreen> {
       final cards = (results[2] as List).cast<Map<String, dynamic>>();
       final groups = (results[3] as List).cast<Map<String, dynamic>>();
       final sels = (results[4] as List).cast<Map<String, dynamic>>();
+      final earnedBadges = (results[5] as List).cast<Map<String, dynamic>>();
 
       final cardsByMenu = <String, List<Map<String, dynamic>>>{};
       final cardById = <String, Map<String, dynamic>>{};
@@ -87,6 +91,9 @@ class _DictionaryDetailScreenState extends State<DictionaryDetailScreen> {
         (selections[s['group_id'] as String] ??= {})[s['menu_item_id'] as String] =
             s['card_id'] as String;
       }
+      final earnedBadgeIds = <String>{
+        for (final b in earnedBadges) b['badge_id'] as String,
+      };
 
       if (!mounted) return;
       setState(() {
@@ -98,6 +105,7 @@ class _DictionaryDetailScreenState extends State<DictionaryDetailScreen> {
           cardById: cardById,
           groups: groups,
           selections: selections,
+          earnedBadgeIds: earnedBadgeIds,
         );
         _loading = false;
       });
@@ -521,38 +529,91 @@ class _DictionaryDetailScreenState extends State<DictionaryDetailScreen> {
     }
   }
 
-  Future<void> _claimCoupon(Map<String, dynamic> group) async {
+  /// グループに埋め込まれたクーポン / バッジを取り出す（なければ null）。
+  Map<String, dynamic>? _groupCoupon(Map<String, dynamic> group) {
+    final raw = group['coupons'];
+    if (raw is List) {
+      return raw.isNotEmpty ? raw.first as Map<String, dynamic> : null;
+    }
+    return raw as Map<String, dynamic>?;
+  }
+
+  Map<String, dynamic>? _groupBadge(Map<String, dynamic> group) {
+    final raw = group['badges'];
+    if (raw is List) {
+      return raw.isNotEmpty ? raw.first as Map<String, dynamic> : null;
+    }
+    return raw as Map<String, dynamic>?;
+  }
+
+  /// グループ報酬の獲得（クーポン or バッジ を統一RPCで処理）。
+  Future<void> _claimReward(Map<String, dynamic> group) async {
     try {
-      final res = await supabase.rpc('claim_group_coupon', params: {
+      final res = await supabase.rpc('claim_group_reward', params: {
         'p_group_id': group['id'],
       }) as List;
-      final code = res.isNotEmpty ? (res.first as Map)['out_code'] as String? : null;
+      final row = res.isNotEmpty ? res.first as Map<String, dynamic> : null;
+      final type = row?['out_type'] as String?;
       await _reload();
       if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          icon: const Icon(Icons.emoji_events, color: Colors.amber, size: 40),
-          title: const Text('クーポン獲得！'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('「${group['name']}」を達成しました。\nクーポン画面から確認できます。'),
-              if (code != null) ...[
+
+      if (type == 'badge') {
+        final badge = _groupBadge(group);
+        final badgeName = row?['out_badge_name'] as String? ?? 'バッジ';
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            icon: BadgeMedal(
+              icon: badgeIconFromKey(badge?['icon'] as String?),
+              color: badgeColorFromHex(badge?['color'] as String?),
+              size: 60,
+            ),
+            title: const Text('バッジ獲得！'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('「$badgeName」を獲得しました。\nクーポンタブのヘッダーから確認できます。',
+                    textAlign: TextAlign.center),
                 const SizedBox(height: 12),
-                SelectableText(code,
-                    style: const TextStyle(letterSpacing: 2, fontWeight: FontWeight.bold)),
+                const Text('使用したチェキには「使用済」の印が付き、グループ枠はリセットされました。',
+                    style: TextStyle(fontSize: 12, color: Colors.grey)),
               ],
-              const SizedBox(height: 12),
-              const Text('使用したチェキには「使用済」の印が付き、グループ枠はリセットされました。',
-                  style: TextStyle(fontSize: 12, color: Colors.grey)),
+            ),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
             ],
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
-          ],
-        ),
-      );
+        );
+      } else {
+        final code = row?['out_code'] as String?;
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            icon: const Icon(Icons.emoji_events, color: Colors.amber, size: 40),
+            title: const Text('クーポン獲得！'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('「${group['name']}」を達成しました。\nクーポン画面から確認できます。'),
+                if (code != null) ...[
+                  const SizedBox(height: 12),
+                  SelectableText(code,
+                      style: const TextStyle(
+                          letterSpacing: 2, fontWeight: FontWeight.bold)),
+                ],
+                const SizedBox(height: 12),
+                const Text('使用したチェキには「使用済」の印が付き、グループ枠はリセットされました。',
+                    style: TextStyle(fontSize: 12, color: Colors.grey)),
+              ],
+            ),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
+            ],
+          ),
+        );
+      }
     } catch (e) {
       if (mounted) await _showInfoDialog('獲得に失敗しました', '$e');
     }
@@ -803,10 +864,12 @@ class _DictionaryDetailScreenState extends State<DictionaryDetailScreen> {
     }).length;
     final complete = items.isNotEmpty && filled == items.length;
 
-    final couponRaw = group['coupons'];
-    final coupon = couponRaw is List
-        ? (couponRaw.isNotEmpty ? couponRaw.first as Map<String, dynamic> : null)
-        : couponRaw as Map<String, dynamic>?;
+    final coupon = _groupCoupon(group);
+    final badge = _groupBadge(group);
+    final isBadge = coupon == null && badge != null;
+    final badgeId = badge?['id'] as String?;
+    final earned =
+        isBadge && badgeId != null && data.earnedBadgeIds.contains(badgeId);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -822,36 +885,8 @@ class _DictionaryDetailScreenState extends State<DictionaryDetailScreen> {
               style: const TextStyle(color: Color(0x99000000))),
         ],
         const SizedBox(height: 12),
-        // クーポン報酬
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: const Color(0x18C9A227),
-            border: Border.all(color: const Color(0x66C9A227)),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Row(
-            children: [
-              const Icon(Icons.local_offer, color: Color(0xFFB8860B)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(coupon?['title'] as String? ?? 'クーポン',
-                        style: const TextStyle(
-                            fontWeight: FontWeight.bold, color: _ink)),
-                    if ((coupon?['description'] as String?)?.isNotEmpty ?? false)
-                      Text(coupon!['description'] as String,
-                          style: const TextStyle(
-                              fontSize: 12, color: Color(0x99000000))),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+        // 報酬（バッジ or クーポン）
+        if (isBadge) _badgeReward(badge, earned) else _couponReward(coupon),
         const SizedBox(height: 12),
         Text('チェキをセット  $filled / ${items.length}',
             style: const TextStyle(fontWeight: FontWeight.bold, color: _ink)),
@@ -875,18 +910,120 @@ class _DictionaryDetailScreenState extends State<DictionaryDetailScreen> {
           },
         ),
         const SizedBox(height: 16),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: complete ? () => _claimCoupon(group) : null,
-            icon: const Icon(Icons.emoji_events),
-            label: Text(complete ? 'クーポンを獲得する' : 'すべてセットすると獲得できます'),
+        if (earned)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: const Color(0x1400838F),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0x3300838F)),
+            ),
+            child: const Text('このバッジは獲得済みです 🏅',
+                style: TextStyle(fontWeight: FontWeight.bold, color: _ink)),
+          )
+        else
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: complete ? () => _claimReward(group) : null,
+              icon: Icon(isBadge ? Icons.military_tech : Icons.emoji_events),
+              label: Text(complete
+                  ? (isBadge ? 'バッジを獲得する' : 'クーポンを獲得する')
+                  : 'すべてセットすると獲得できます'),
+            ),
           ),
-        ),
         const SizedBox(height: 8),
         const Text('※ 獲得するとグループはリセットされ、使ったチェキには「使用済」印が付きます。',
             style: TextStyle(fontSize: 11, color: Color(0x99000000))),
       ],
+    );
+  }
+
+  /// クーポン報酬の表示（ゴールド枠）。
+  Widget _couponReward(Map<String, dynamic>? coupon) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0x18C9A227),
+        border: Border.all(color: const Color(0x66C9A227)),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.local_offer, color: Color(0xFFB8860B)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(coupon?['title'] as String? ?? 'クーポン',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, color: _ink)),
+                if ((coupon?['description'] as String?)?.isNotEmpty ?? false)
+                  Text(coupon!['description'] as String,
+                      style: const TextStyle(
+                          fontSize: 12, color: Color(0x99000000))),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// バッジ報酬の表示（メダル＋名前）。獲得済みは「獲得済み」を併記。
+  Widget _badgeReward(Map<String, dynamic>? badge, bool earned) {
+    final color = badgeColorFromHex(badge?['color'] as String?);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        border: Border.all(color: color.withValues(alpha: 0.5)),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        children: [
+          BadgeMedal(
+            icon: badgeIconFromKey(badge?['icon'] as String?),
+            color: color,
+            size: 48,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text('バッジ',
+                        style:
+                            TextStyle(fontSize: 11, color: Color(0x99000000))),
+                    if (earned) ...[
+                      const SizedBox(width: 6),
+                      const Text('獲得済み',
+                          style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF00838F))),
+                    ],
+                  ],
+                ),
+                Text(badge?['name'] as String? ?? 'バッジ',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.bold, color: _ink)),
+                if ((badge?['description'] as String?)?.isNotEmpty ?? false)
+                  Text(badge!['description'] as String,
+                      style: const TextStyle(
+                          fontSize: 12, color: Color(0x99000000))),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1021,6 +1158,7 @@ class _DetailData {
     required this.cardById,
     required this.groups,
     required this.selections,
+    required this.earnedBadgeIds,
   });
 
   final String name;
@@ -1036,6 +1174,9 @@ class _DetailData {
 
   /// group_id -> (menu_item_id -> card_id)
   final Map<String, Map<String, String>> selections;
+
+  /// 自分が獲得済みのバッジID
+  final Set<String> earnedBadgeIds;
 
   Set<String> get collectedIds => cardsByMenu.keys.toSet();
 

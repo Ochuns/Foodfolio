@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/supabase.dart';
+import '../badges/badge_style.dart';
 
 /// グループ作成 / 編集フォーム。
 /// グループ名・対象メニュー・達成時クーポンを1画面で扱う。
@@ -25,6 +26,13 @@ class _GroupFormScreenState extends State<GroupFormScreen> {
   final _couponDesc = TextEditingController();
   final _discountValue = TextEditingController(text: '200');
   final _validDays = TextEditingController(text: '30');
+
+  // 達成時の報酬タイプ: 'coupon'（会津コイン導入店）/ 'badge'（その他店）
+  String _rewardType = 'coupon';
+  final _badgeName = TextEditingController();
+  final _badgeDesc = TextEditingController();
+  String _badgeIcon = 'medal';
+  String _badgeColor = badgeColorHexes.first;
 
   List<Map<String, dynamic>> _menus = [];
   final Set<String> _selected = {};
@@ -63,7 +71,7 @@ class _GroupFormScreenState extends State<GroupFormScreen> {
         final g = await supabase
             .from('groups')
             .select(
-                'name, description, group_items(menu_item_id), coupons(title, description, discount_value, valid_days)')
+                'name, description, group_items(menu_item_id), coupons(title, description, discount_value, valid_days), badges(name, description, icon, color)')
             .eq('id', widget.groupId!)
             .single();
         _groupName.text = g['name'] as String? ?? '';
@@ -85,6 +93,18 @@ class _GroupFormScreenState extends State<GroupFormScreen> {
           if (coupon['valid_days'] != null) {
             _validDays.text = coupon['valid_days'].toString();
           }
+        }
+        // バッジがあれば報酬タイプをバッジに切り替えて初期値を反映
+        final badgeRaw = g['badges'];
+        final badge = badgeRaw is List
+            ? (badgeRaw.isNotEmpty ? badgeRaw.first as Map<String, dynamic> : null)
+            : badgeRaw as Map<String, dynamic>?;
+        if (badge != null) {
+          _rewardType = 'badge';
+          _badgeName.text = badge['name'] as String? ?? '';
+          _badgeDesc.text = badge['description'] as String? ?? '';
+          _badgeIcon = badge['icon'] as String? ?? 'medal';
+          _badgeColor = badge['color'] as String? ?? badgeColorHexes.first;
         }
       }
 
@@ -111,6 +131,8 @@ class _GroupFormScreenState extends State<GroupFormScreen> {
     _couponDesc.dispose();
     _discountValue.dispose();
     _validDays.dispose();
+    _badgeName.dispose();
+    _badgeDesc.dispose();
     super.dispose();
   }
 
@@ -126,35 +148,15 @@ class _GroupFormScreenState extends State<GroupFormScreen> {
       _error = null;
     });
     try {
-      final couponData = {
-        'title': _couponTitle.text.trim(),
-        'description': _couponDesc.text.trim(),
-        'discount_type': 'amount',
-        'discount_value': int.tryParse(_discountValue.text.trim()),
-        'valid_days': int.tryParse(_validDays.text.trim()),
-      };
-
+      // 1) グループ本体（作成 or 更新）
+      final String gid;
       if (_isEdit) {
-        final gid = widget.groupId!;
-        // 1) グループ更新
+        gid = widget.groupId!;
         await supabase.from('groups').update({
           'name': _groupName.text.trim(),
           'description': _groupDesc.text.trim(),
         }).eq('id', gid);
-        // 2) 対象メニューを入れ替え（全削除 → 選択分を再登録）
-        await supabase.from('group_items').delete().eq('group_id', gid);
-        await supabase.from('group_items').insert(
-              _selected
-                  .map((mid) => {'group_id': gid, 'menu_item_id': mid})
-                  .toList(),
-            );
-        // 3) クーポンは1グループ1件なので upsert（group_id が unique）
-        await supabase.from('coupons').upsert(
-          {'group_id': gid, ...couponData},
-          onConflict: 'group_id',
-        );
       } else {
-        // 1) グループ作成
         final group = await supabase
             .from('groups')
             .insert({
@@ -164,15 +166,37 @@ class _GroupFormScreenState extends State<GroupFormScreen> {
             })
             .select('id')
             .single();
-        final gid = group['id'] as String;
-        // 2) グループに属するメニューを登録
-        await supabase.from('group_items').insert(
-              _selected
-                  .map((mid) => {'group_id': gid, 'menu_item_id': mid})
-                  .toList(),
-            );
-        // 3) 達成時クーポンを作成
-        await supabase.from('coupons').insert({'group_id': gid, ...couponData});
+        gid = group['id'] as String;
+      }
+
+      // 2) 対象メニューを入れ替え（全削除 → 選択分を再登録）
+      await supabase.from('group_items').delete().eq('group_id', gid);
+      await supabase.from('group_items').insert(
+            _selected
+                .map((mid) => {'group_id': gid, 'menu_item_id': mid})
+                .toList(),
+          );
+
+      // 3) 報酬は「クーポン or バッジ」の排他。選んでいない側は削除してから upsert。
+      if (_rewardType == 'badge') {
+        await supabase.from('coupons').delete().eq('group_id', gid);
+        await supabase.from('badges').upsert({
+          'group_id': gid,
+          'name': _badgeName.text.trim(),
+          'description': _badgeDesc.text.trim(),
+          'icon': _badgeIcon,
+          'color': _badgeColor,
+        }, onConflict: 'group_id');
+      } else {
+        await supabase.from('badges').delete().eq('group_id', gid);
+        await supabase.from('coupons').upsert({
+          'group_id': gid,
+          'title': _couponTitle.text.trim(),
+          'description': _couponDesc.text.trim(),
+          'discount_type': 'amount',
+          'discount_value': int.tryParse(_discountValue.text.trim()),
+          'valid_days': int.tryParse(_validDays.text.trim()),
+        }, onConflict: 'group_id');
       }
 
       if (!mounted) return;
@@ -191,8 +215,8 @@ class _GroupFormScreenState extends State<GroupFormScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('グループを削除'),
         content: const Text(
-          'このグループと紐づくクーポン設定を削除します。\n'
-          'ユーザーに既に発行済みのクーポンも削除されます。元に戻せません。よろしいですか？',
+          'このグループと紐づく報酬（クーポン／バッジ）設定を削除します。\n'
+          'ユーザーに既に発行済みのクーポン・獲得済みバッジも削除されます。元に戻せません。よろしいですか？',
         ),
         actions: [
           TextButton(
@@ -287,43 +311,36 @@ class _GroupFormScreenState extends State<GroupFormScreen> {
                         );
                       }),
                     const SizedBox(height: 20),
-                    const _Label('達成時クーポン'),
-                    TextFormField(
-                      controller: _couponTitle,
-                      decoration: const InputDecoration(
-                          labelText: 'クーポン名', border: OutlineInputBorder()),
-                      validator: _required,
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _couponDesc,
-                      decoration: const InputDecoration(
-                          labelText: '内容（例: 次回200円引き）',
-                          border: OutlineInputBorder()),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextFormField(
-                            controller: _discountValue,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                                labelText: '割引額（円）',
-                                border: OutlineInputBorder()),
-                          ),
+                    const _Label('達成時の報酬'),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(
+                          value: 'coupon',
+                          label: Text('クーポン'),
+                          icon: Icon(Icons.local_offer),
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: TextFormField(
-                            controller: _validDays,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                                labelText: '有効日数', border: OutlineInputBorder()),
-                          ),
+                        ButtonSegment(
+                          value: 'badge',
+                          label: Text('バッジ'),
+                          icon: Icon(Icons.military_tech),
                         ),
                       ],
+                      selected: {_rewardType},
+                      onSelectionChanged: (s) =>
+                          setState(() => _rewardType = s.first),
                     ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _rewardType == 'coupon'
+                          ? '会津コイン導入店向け。達成でクーポンを発行します。'
+                          : 'その他の店舗向け。達成でバッジ（コレクション）を付与します。',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                    const SizedBox(height: 16),
+                    if (_rewardType == 'coupon')
+                      ..._couponFields()
+                    else
+                      ..._badgeFields(),
                     if (_error != null) ...[
                       const SizedBox(height: 16),
                       Text(_error!,
@@ -344,6 +361,149 @@ class _GroupFormScreenState extends State<GroupFormScreen> {
                 ),
               ),
             ),
+    );
+  }
+
+  List<Widget> _couponFields() => [
+        TextFormField(
+          controller: _couponTitle,
+          decoration: const InputDecoration(
+              labelText: 'クーポン名', border: OutlineInputBorder()),
+          validator: _required,
+        ),
+        const SizedBox(height: 12),
+        TextFormField(
+          controller: _couponDesc,
+          decoration: const InputDecoration(
+              labelText: '内容（例: 次回200円引き）', border: OutlineInputBorder()),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: TextFormField(
+                controller: _discountValue,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                    labelText: '割引額（円）', border: OutlineInputBorder()),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: TextFormField(
+                controller: _validDays,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                    labelText: '有効日数', border: OutlineInputBorder()),
+              ),
+            ),
+          ],
+        ),
+      ];
+
+  List<Widget> _badgeFields() => [
+        TextFormField(
+          controller: _badgeName,
+          decoration: const InputDecoration(
+              labelText: 'バッジ名（例: 塩ラーメンマスター）',
+              border: OutlineInputBorder()),
+          validator: _required,
+          onChanged: (_) => setState(() {}), // プレビューの名前を更新
+        ),
+        const SizedBox(height: 12),
+        TextFormField(
+          controller: _badgeDesc,
+          decoration: const InputDecoration(
+              labelText: '説明（任意）', border: OutlineInputBorder()),
+        ),
+        const SizedBox(height: 16),
+        const Text('アイコン', style: TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            for (final e in badgeIcons.entries) _iconChoice(e.key, e.value),
+          ],
+        ),
+        const SizedBox(height: 16),
+        const Text('色', style: TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [for (final hex in badgeColorHexes) _colorChoice(hex)],
+        ),
+        const SizedBox(height: 20),
+        Center(
+          child: Column(
+            children: [
+              const Text('プレビュー',
+                  style: TextStyle(fontSize: 12, color: Colors.grey)),
+              const SizedBox(height: 8),
+              BadgeMedal(
+                icon: badgeIconFromKey(_badgeIcon),
+                color: badgeColorFromHex(_badgeColor),
+                size: 72,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _badgeName.text.trim().isEmpty
+                    ? 'バッジ名'
+                    : _badgeName.text.trim(),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ],
+          ),
+        ),
+      ];
+
+  Widget _iconChoice(String key, IconData icon) {
+    final selected = _badgeIcon == key;
+    final accent = badgeColorFromHex(_badgeColor);
+    return InkWell(
+      onTap: () => setState(() => _badgeIcon = key),
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        width: 52,
+        height: 52,
+        decoration: BoxDecoration(
+          color: selected ? accent.withValues(alpha: 0.15) : null,
+          border: Border.all(
+            color: selected ? accent : const Color(0x33000000),
+            width: selected ? 2 : 1,
+          ),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Icon(icon, color: const Color(0xFF4A3526)),
+      ),
+    );
+  }
+
+  Widget _colorChoice(String hex) {
+    final selected = _badgeColor == hex;
+    final c = badgeColorFromHex(hex);
+    return InkWell(
+      onTap: () => setState(() => _badgeColor = hex),
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: c,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: selected ? Colors.black : Colors.white,
+            width: selected ? 3 : 2,
+          ),
+          boxShadow: const [
+            BoxShadow(color: Colors.black26, blurRadius: 3, offset: Offset(0, 1)),
+          ],
+        ),
+        child: selected
+            ? const Icon(Icons.check, color: Colors.white, size: 20)
+            : null,
+      ),
     );
   }
 
